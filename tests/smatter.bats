@@ -266,3 +266,54 @@ EOS
   [ "$status" -ne 0 ]
   cmp "$D/p.sh" "$D/p.orig"
 }
+
+@test "inject -i refuses a missing or unreadable FM.yml; script unchanged, no temp file" {
+  printf '#!/bin/sh\necho hi\n' >"$D/orig.sh"
+  cp "$D/orig.sh" "$D/b.sh"
+  run "$SM" inject -i "$D/none.yml" "$D/b.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/b.sh" "$D/orig.sh"
+  run bash -c "source '$SM'; smatter inject -i '$D/none.yml' '$D/b.sh'"
+  [ "$status" -eq 1 ]
+  cmp "$D/b.sh" "$D/orig.sh"
+  [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ]
+  if [ "$(id -u)" -eq 0 ]; then skip "root reads a mode 000 file"; fi
+  printf 'x: 1\n' >"$D/locked.yml"
+  chmod 000 "$D/locked.yml"
+  run "$SM" inject -i "$D/locked.yml" "$D/b.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/b.sh" "$D/orig.sh"
+  run bash -c "source '$SM'; smatter inject -i '$D/locked.yml' '$D/b.sh'"
+  [ "$status" -eq 1 ]
+  cmp "$D/b.sh" "$D/orig.sh"
+  [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ]
+}
+
+@test "inject -i without -f refuses a missing FM.yml on a file with no block" {
+  printf '#!/bin/sh\necho hi\n' >"$D/n.sh"
+  cp "$D/n.sh" "$D/n.orig"
+  run "$SM" inject -i "$D/none.yml" "$D/n.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/n.sh" "$D/n.orig"
+  run bash -c "source '$SM'; smatter inject -i '$D/none.yml' '$D/n.sh'"
+  [ "$status" -eq 1 ]
+  cmp "$D/n.sh" "$D/n.orig"
+}
+
+@test "inject -i refuses a folder as FM.yml; - and a process substitution still work" {
+  printf '#!/bin/sh\necho hi\n' >"$D/n.sh"
+  cp "$D/n.sh" "$D/n.orig"
+  mkdir "$D/dir"
+  run "$SM" inject -i "$D/dir" "$D/n.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/n.sh" "$D/n.orig"
+  run bash -c "source '$SM'; smatter inject -i '$D/dir' '$D/n.sh'"
+  [ "$status" -eq 1 ]
+  cmp "$D/n.sh" "$D/n.orig"
+  printf 'title: via stdin\n' | "$SM" inject -i - "$D/n.sh"
+  grep -q '^#title: via stdin$' "$D/n.sh"
+  printf '#!/bin/sh\necho hi\n' >"$D/p.sh"
+  run bash -c "'$SM' inject -i <(printf 'title: via fd\n') '$D/p.sh'"
+  [ "$status" -eq 0 ]
+  grep -q '^#title: via fd$' "$D/p.sh"
+}

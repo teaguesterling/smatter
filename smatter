@@ -310,7 +310,14 @@ smatter() {
       fi
       local fmlines=() out=()
       # A NUL becomes \x01, a control byte, so the scan refuses it.
-      mapfile -t fmlines < <(LC_ALL=C tr '\0' '\001' <"$fm")
+      # Read in a command substitution so a failed read (missing, unreadable, a folder) fails here.
+      local fmdata
+      fmdata=$(LC_ALL=C tr '\0' '\001' <"$fm" 2>/dev/null && printf x) || {
+        printf '%s:0: cannot read front matter file\n' "$fm" >&2
+        return 1
+      }
+      fmdata=${fmdata%x}
+      mapfile -t fmlines < <(printf '%s' "$fmdata")
       for item in "${fmlines[@]}"; do
         out+=("#${item%$'\r'}")
       done
