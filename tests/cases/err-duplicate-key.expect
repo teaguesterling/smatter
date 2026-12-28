@@ -1,0 +1,2 @@
+err-duplicate-key.sh:5: duplicate key 'title'
+exit: 1

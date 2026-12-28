@@ -1,0 +1,4 @@
+err-closing-has-trailing-text.sh:4: bad line in block (want '#key: value', '# text' or '#')
+err-closing-has-trailing-text.sh:5: bad line in block (want '#key: value', '# text' or '#')
+err-closing-has-trailing-text.sh:2: unclosed block (no closing '#---')
+exit: 1

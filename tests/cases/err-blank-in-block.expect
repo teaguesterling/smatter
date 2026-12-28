@@ -1,0 +1,2 @@
+err-blank-in-block.sh:4: bad line in block (want '#key: value', '# text' or '#')
+exit: 1

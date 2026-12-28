@@ -1,0 +1,2 @@
+err-long-line.sh:3: line is longer than 512 bytes
+exit: 1

@@ -1,0 +1,2 @@
+err-unclosed.sh:2: unclosed block (no closing '#---')
+exit: 1

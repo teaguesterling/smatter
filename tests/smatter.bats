@@ -1,0 +1,212 @@
+#!/usr/bin/env bats
+
+setup() {
+  SM="$BATS_TEST_DIRNAME/../smatter"
+  CASES="$BATS_TEST_DIRNAME/cases"
+  D=$(mktemp -d)
+  cat >"$D/a.sh" <<'EOS'
+#!/bin/sh
+#---
+#title: demo
+# a comment
+#hosts: node01
+#---
+echo hi
+EOS
+}
+
+teardown() { rm -rf "$D"; }
+
+@test "golden cases: validate output and exit code match every .expect" {
+  cd "$CASES"
+  n=0
+  for f in *.sh; do
+    name=${f%.sh}
+    got=$({ "$SM" validate "$f" 2>&1; echo "exit: $?"; })
+    [ "$got" == "$(cat "$name.expect")" ] || { echo "FAIL $name: $got"; return 1; }
+    n=$((n + 1))
+  done
+  [ "$n" -ge 20 ]
+}
+
+@test "every golden case has an expect file" {
+  cd "$CASES"
+  for f in *.sh; do [ -f "${f%.sh}.expect" ]; done
+}
+
+@test "extract prints key lines only" {
+  run "$SM" extract "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'title: demo\nhosts: node01' ]
+}
+
+@test "get prints a value; value with ': ' kept whole" {
+  printf '#---\n#title: a: b\n#---\n' >"$D/b.sh"
+  run "$SM" get title "$D/b.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == "a: b" ]
+}
+
+@test "get of a missing key exits 2 and prints nothing" {
+  run "$SM" get nope "$D/a.sh"
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+}
+
+@test "get on an invalid file exits 1" {
+  printf '#---\n#bad\n#---\n' >"$D/b.sh"
+  run "$SM" get title "$D/b.sh"
+  [ "$status" -eq 1 ]
+}
+
+@test "split: front matter to stderr, rest to stdout" {
+  "$SM" split "$D/a.sh" >"$D/out" 2>"$D/err"
+  [ "$(cat "$D/out")" == $'#!/bin/sh\necho hi' ]
+  [ "$(cat "$D/err")" == $'---\ntitle: demo\n a comment\nhosts: node01\n---' ]
+}
+
+@test "split of a file with no block copies it to stdout" {
+  printf '#!/bin/sh\ntrue\n' >"$D/b.sh"
+  run "$SM" split "$D/b.sh"
+  [ "$output" == $'#!/bin/sh\ntrue' ]
+}
+
+@test "inject puts the block after shebang and SBATCH lines" {
+  printf '#!/bin/bash\n#SBATCH -c 4\nsrun true\n' >"$D/s.sh"
+  printf 'title: job\nhosts: a\n' >"$D/fm.yml"
+  run "$SM" inject "$D/fm.yml" "$D/s.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/bash\n#SBATCH -c 4\n#---\n#title: job\n#hosts: a\n#---\nsrun true' ]
+  # not in place: file unchanged
+  [ "$(wc -l <"$D/s.sh")" -eq 3 ]
+}
+
+@test "inject handles an sbang double shebang" {
+  printf '#!/bin/sh /opt/sbang\n#!/bin/bash\ntrue\n' >"$D/s.sh"
+  printf 'title: x\n' >"$D/fm.yml"
+  run "$SM" inject "$D/fm.yml" "$D/s.sh"
+  [ "$output" == $'#!/bin/sh /opt/sbang\n#!/bin/bash\n#---\n#title: x\n#---\ntrue' ]
+}
+
+@test "inject refuses a file that already has a block" {
+  printf 'title: x\n' >"$D/fm.yml"
+  run "$SM" inject "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 1 ]
+}
+
+@test "inject refuses front matter that makes an invalid block" {
+  printf 'not valid\n' >"$D/fm.yml"
+  run "$SM" inject "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 1 ]
+  printf '#!/bin/sh\ntrue\n' >"$D/b.sh"
+  run "$SM" inject "$D/fm.yml" "$D/b.sh"
+  [ "$status" -eq 1 ]
+  [ "$(cat "$D/b.sh")" == $'#!/bin/sh\ntrue' ]
+}
+
+@test "inject -i edits in place and keeps the mode" {
+  printf '#!/bin/sh\ntrue\n' >"$D/b.sh"
+  chmod 750 "$D/b.sh"
+  printf 'title: x\n' >"$D/fm.yml"
+  run "$SM" inject -i "$D/fm.yml" "$D/b.sh"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(stat -c %a "$D/b.sh")" == 750 ]
+  [ "$(cat "$D/b.sh")" == $'#!/bin/sh\n#---\n#title: x\n#---\ntrue' ]
+  [ -z "$(ls -A "$D" | grep '^\.smatter')" ]
+}
+
+@test "add does not overwrite, adds new keys at the end of the block" {
+  run "$SM" add "title: other" "class: change" "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\n#---\n#title: demo\n# a comment\n#hosts: node01\n#class: change\n#---\necho hi' ]
+}
+
+@test "set overwrites in place" {
+  run "$SM" set "title: other" "$D/a.sh"
+  [ "$output" == $'#!/bin/sh\n#---\n#title: other\n# a comment\n#hosts: node01\n#---\necho hi' ]
+}
+
+@test "set with an empty value writes key and colon" {
+  run "$SM" set "title:" "$D/a.sh"
+  [[ "$output" == *$'\n#title:\n'* ]]
+}
+
+@test "add creates a block when there is none" {
+  printf '#!/bin/sh\ntrue\n' >"$D/b.sh"
+  run "$SM" add "title: x" "hosts: a" "$D/b.sh"
+  [ "$output" == $'#!/bin/sh\n#---\n#title: x\n#hosts: a\n#---\ntrue' ]
+}
+
+@test "rm removes keys; a missing key is not an error" {
+  run "$SM" rm hosts nope "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\n#---\n#title: demo\n# a comment\n#---\necho hi' ]
+}
+
+@test "rm on a file with no block leaves it as is" {
+  printf '#!/bin/sh\ntrue\n' >"$D/b.sh"
+  run "$SM" rm title "$D/b.sh"
+  [ "$output" == $'#!/bin/sh\ntrue' ]
+}
+
+@test "set -i keeps the mode and edits in place" {
+  chmod 700 "$D/a.sh"
+  run "$SM" set -i "title: new" "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ "$(stat -c %a "$D/a.sh")" == 700 ]
+  run "$SM" get title "$D/a.sh"
+  [ "$output" == new ]
+}
+
+@test "add -i and rm -i work in place" {
+  run "$SM" add -i "class: change" "$D/a.sh"
+  run "$SM" get class "$D/a.sh"
+  [ "$output" == change ]
+  run "$SM" rm -i class "$D/a.sh"
+  run "$SM" get class "$D/a.sh"
+  [ "$status" -eq 2 ]
+}
+
+@test "a missing final newline survives an edit" {
+  printf '#!/bin/sh\n#---\n#title: x\n#---\ntrue' >"$D/b.sh"
+  "$SM" set -i "title: y" "$D/b.sh"
+  [ "$(tail -c4 "$D/b.sh")" == true ]
+}
+
+@test "an edit with a bad item fails and writes nothing" {
+  run "$SM" set "Bad Key: x" "$D/a.sh"
+  [ "$status" -eq 64 ]
+  run "$SM" set "title: caf$(printf '\xc3\xa9')" "$D/a.sh"
+  [ "$status" -eq 1 ]
+}
+
+@test "commands refuse an invalid file with exit 1" {
+  printf '#---\n#bad\n#---\n' >"$D/b.sh"
+  for c in extract split; do
+    run "$SM" "$c" "$D/b.sh"
+    [ "$status" -eq 1 ]
+  done
+  run "$SM" set "title: x" "$D/b.sh"
+  [ "$status" -eq 1 ]
+}
+
+@test "validate reports FILE:LINE: message" {
+  printf '#---\n#bad\n#---\n' >"$D/b.sh"
+  run "$SM" validate "$D/b.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == "$D/b.sh:2: "* ]]
+}
+
+@test "usage error exits 64" {
+  run "$SM"
+  [ "$status" -eq 64 ]
+  run "$SM" frobnicate
+  [ "$status" -eq 64 ]
+}
+
+@test "sourcing defines the function and runs nothing" {
+  run bash -c "source '$SM'; declare -F smatter; smatter get title '$D/a.sh'"
+  [ "$status" -eq 0 ]
+  [[ "$output" == $'smatter\ndemo' ]]
+}
