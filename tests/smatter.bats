@@ -232,6 +232,93 @@ teardown() { rm -rf "$D"; }
   [ "$status" -eq 1 ]
 }
 
+@test "inject -f replaces an existing block; --force and -i -f work too" {
+  printf 'title: new\n' >"$D/fm.yml"
+  run "$SM" inject "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 1 ]
+  run "$SM" inject -f "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\n#---\n#title: new\n#---\necho hi' ]
+  run "$SM" inject --force "$D/fm.yml" "$D/a.sh"
+  [ "$output" == $'#!/bin/sh\n#---\n#title: new\n#---\necho hi' ]
+  # not in place: file unchanged
+  [ "$(wc -l <"$D/a.sh")" -eq 7 ]
+  run "$SM" inject -i -f "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(cat "$D/a.sh")" == $'#!/bin/sh\n#---\n#title: new\n#---\necho hi' ]
+  printf '#!/bin/sh\n#---\n#title: x\n#---\ntrue\n' >"$D/c.sh"
+  run "$SM" inject -f -i "$D/fm.yml" "$D/c.sh"
+  [ "$(cat "$D/c.sh")" == $'#!/bin/sh\n#---\n#title: new\n#---\ntrue' ]
+}
+
+@test "inject -f on a file with no block acts as inject" {
+  printf '#!/bin/sh\ntrue\n' >"$D/b.sh"
+  printf 'title: x\n' >"$D/fm.yml"
+  run "$SM" inject -f "$D/fm.yml" "$D/b.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\n#---\n#title: x\n#---\ntrue' ]
+}
+
+@test "inject -f refuses an invalid existing block and invalid new front matter; nothing is written" {
+  printf '#!/bin/sh\n#---\nbad\n#---\ntrue\n' >"$D/b.sh"
+  cp "$D/b.sh" "$D/b.orig"
+  printf 'title: x\n' >"$D/fm.yml"
+  run "$SM" inject -i -f "$D/fm.yml" "$D/b.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/b.sh" "$D/b.orig"
+  printf 'not valid\n' >"$D/fm.yml"
+  cp "$D/a.sh" "$D/a.orig"
+  run "$SM" inject -i -f "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/a.sh" "$D/a.orig"
+}
+
+@test "clear removes the block; -i edits in place and keeps the mode" {
+  run "$SM" clear "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\necho hi' ]
+  [ "$(wc -l <"$D/a.sh")" -eq 7 ]
+  chmod 750 "$D/a.sh"
+  run "$SM" clear -i "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(cat "$D/a.sh")" == $'#!/bin/sh\necho hi' ]
+  [ "$(stat -c %a "$D/a.sh")" == 750 ]
+  [ -z "$(ls -A "$D" | grep '^\.smatter')" ]
+}
+
+@test "clear of a file with no block leaves it as is and exits 0" {
+  printf '#!/bin/sh\ntrue' >"$D/b.sh"
+  cp "$D/b.sh" "$D/b.orig"
+  run "$SM" clear "$D/b.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\ntrue' ]
+  run "$SM" clear -i "$D/b.sh"
+  [ "$status" -eq 0 ]
+  cmp "$D/b.sh" "$D/b.orig"
+}
+
+@test "clear of an invalid block exits 1 and writes nothing" {
+  printf '#!/bin/sh\n#---\nbad\n#---\ntrue\n' >"$D/b.sh"
+  cp "$D/b.sh" "$D/b.orig"
+  run "$SM" clear -i "$D/b.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/b.sh" "$D/b.orig"
+}
+
+@test "clear then inject round-trips; clear usage errors exit 64" {
+  run "$SM" clear
+  [ "$status" -eq 64 ]
+  run "$SM" clear a b
+  [ "$status" -eq 64 ]
+  printf 'title: x\n' >"$D/fm.yml"
+  printf '#!/bin/sh\ntrue\n' >"$D/b.sh"
+  "$SM" inject -i "$D/fm.yml" "$D/b.sh"
+  "$SM" clear -i "$D/b.sh"
+  [ "$(cat "$D/b.sh")" == $'#!/bin/sh\ntrue' ]
+}
+
 @test "a failed temp write leaves the script as it was and no temp file" {
   cp "$D/a.sh" "$D/a.orig"
   run bash -c "source '$SM'; trap '' XFSZ; ulimit -f 0; smatter set -i 'title: other' '$D/a.sh'"
@@ -265,6 +352,35 @@ EOS
   run "$SM" inject -i "$D/fm.yml" "$D/p.sh"
   [ "$status" -ne 0 ]
   cmp "$D/p.sh" "$D/p.orig"
+}
+
+@test "clear and inject -f share the write guards: failed write, 64 KiB cap, NUL in FM.yml" {
+  cp "$D/a.sh" "$D/a.orig"
+  run bash -c "source '$SM'; trap '' XFSZ; ulimit -f 0; smatter clear -i '$D/a.sh'"
+  [ "$status" -ne 0 ]
+  cmp "$D/a.sh" "$D/a.orig"
+  printf 'title: new\n' >"$D/fm.yml"
+  run bash -c "source '$SM'; trap '' XFSZ; ulimit -f 0; smatter inject -f -i '$D/fm.yml' '$D/a.sh'"
+  [ "$status" -ne 0 ]
+  cmp "$D/a.sh" "$D/a.orig"
+  [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ]
+  printf 'title: x\000y\n' >"$D/nul.yml"
+  run "$SM" inject -f -i "$D/nul.yml" "$D/a.sh"
+  [ "$status" -ne 0 ]
+  cmp "$D/a.sh" "$D/a.orig"
+  # a valid file of 65,530 bytes with a small block: the new block would pass the cap
+  python3 -I - "$D/big.sh" <<'EOS'
+import sys
+d = b"#!/bin/sh\n#---\n#t: x\n#---\n"
+d += b"#" + b"y" * (65530 - len(d) - 2) + b"\n"
+open(sys.argv[1], "wb").write(d)
+EOS
+  [ "$(wc -c <"$D/big.sh")" -eq 65530 ]
+  cp "$D/big.sh" "$D/big.orig"
+  printf 'title: a long new title here\n' >"$D/fm2.yml"
+  run "$SM" inject -f -i "$D/fm2.yml" "$D/big.sh"
+  [ "$status" -ne 0 ]
+  cmp "$D/big.sh" "$D/big.orig"
 }
 
 @test "inject -i refuses a missing or unreadable FM.yml; script unchanged, no temp file" {
@@ -316,6 +432,27 @@ EOS
   run bash -c "'$SM' inject -i <(printf 'title: via fd\n') '$D/p.sh'"
   [ "$status" -eq 0 ]
   grep -q '^#title: via fd$' "$D/p.sh"
+}
+
+@test "inject -f -i with a missing, folder or unreadable FM.yml keeps a good existing block" {
+  cp "$D/a.sh" "$D/a.orig"
+  mkdir "$D/dir"
+  for fm in "$D/none.yml" "$D/dir"; do
+    run "$SM" inject -f -i "$fm" "$D/a.sh"
+    [ "$status" -eq 1 ]
+    cmp "$D/a.sh" "$D/a.orig"
+    run bash -c "source '$SM'; smatter inject --force -i '$fm' '$D/a.sh'"
+    [ "$status" -eq 1 ]
+    cmp "$D/a.sh" "$D/a.orig"
+  done
+  if [ "$(id -u)" -ne 0 ]; then
+    printf 'x: 1\n' >"$D/locked.yml"
+    chmod 000 "$D/locked.yml"
+    run "$SM" inject -f -i "$D/locked.yml" "$D/a.sh"
+    [ "$status" -eq 1 ]
+    cmp "$D/a.sh" "$D/a.orig"
+  fi
+  [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ]
 }
 
 # A stand-in tr on PATH: call number $TR_FAIL_ON passes 12 bytes and then exits 1; others run the real tr.
@@ -466,4 +603,34 @@ bad_wc_case() {
   head -c 65536 /dev/zero | tr '\0' 'a' >"$D/edge.yml"
   run "$SM" inject -i "$D/edge.yml" "$D/t.sh"
   [[ $output != *"larger than 64 KiB"* ]]
+}
+
+@test "a failed read (tr fails after 12 bytes) writes nothing: clear -i and inject -f -i, both reads" {
+  make_bad_tr
+  bad_read_case 1 clear -i "$D/t.sh"
+  bad_read_case 1 inject -f -i "$D/fm.yml" "$D/t.sh"
+  bad_read_case 2 inject -f -i "$D/fm.yml" "$D/t.sh"
+}
+
+@test "a wc that fails or prints nothing writes nothing: clear -i and inject -f -i, first and second call" {
+  make_bad_wc
+  local w
+  for w in fail empty; do
+    export WC_FROM=1
+    bad_wc_case $w clear -i "$D/t.sh"
+    bad_wc_case $w inject -f -i "$D/fm.yml" "$D/t.sh"
+    export WC_FROM=2
+    bad_wc_case $w clear -i "$D/t.sh"
+    bad_wc_case $w inject -f -i "$D/fm.yml" "$D/t.sh"
+  done
+}
+
+@test "inject -f refuses an FM.yml over 64 KiB and keeps the old block" {
+  printf '#!/bin/sh\n#---\n#title: demo\n#---\necho x\n' >"$D/t.sh"
+  cp "$D/t.sh" "$D/t.orig"
+  head -c 65537 /dev/zero | tr '\0' 'a' >"$D/big.yml"
+  run "$SM" inject -f -i "$D/big.yml" "$D/t.sh"
+  [ "$status" -eq 1 ]
+  [[ $output == *"larger than 64 KiB"* ]]
+  cmp "$D/t.sh" "$D/t.orig"
 }
