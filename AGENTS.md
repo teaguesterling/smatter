@@ -14,7 +14,7 @@ Use `smatter` to read or write the front matter block of a shell script. Do not 
 2. Inside, each line is `#key: value`, `# any text`, or `#` alone.
 3. A key is `[a-z][a-z0-9_-]{0,31}`. The value is not empty. Each key appears once.
 4. Inside the block, bytes are 0x20 to 0x7e only. No CR, tab or NUL.
-5. The file is at most 64 KiB. One block only. The body after the block may hold anything.
+5. The file is at most 64 KiB. One block only. The body after the block may hold anything. Some callers (for example a deploy tool's action files) also require every byte outside the block to be printable ASCII, newline or tab; check the caller's rules.
 
 ## Commands
 

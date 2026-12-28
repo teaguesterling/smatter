@@ -318,3 +318,67 @@ teardown() { rm -rf "$D"; }
   "$SM" clear -i "$D/b.sh"
   [ "$(cat "$D/b.sh")" == $'#!/bin/sh\ntrue' ]
 }
+
+@test "a failed temp write leaves the script as it was and no temp file" {
+  cp "$D/a.sh" "$D/a.orig"
+  run bash -c "source '$SM'; trap '' XFSZ; ulimit -f 0; smatter set -i 'title: other' '$D/a.sh'"
+  [ "$status" -ne 0 ]
+  cmp "$D/a.sh" "$D/a.orig"
+  [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ]
+}
+
+@test "a result over 64 KiB is refused and nothing is written" {
+  python3 -I - "$D/big.sh" <<'EOS'
+import sys
+head = b"#!/bin/sh\n"
+body = b"echo " + b"a" * 100 + b"\n"
+data = head + body
+pad = 65530 - len(data)
+data += b"#" + b"y" * (pad - 2) + b"\n"
+open(sys.argv[1], "wb").write(data)
+EOS
+  [ "$(wc -c <"$D/big.sh")" -eq 65530 ]
+  printf 'title: t\n' >"$D/fm.yml"
+  cp "$D/big.sh" "$D/big.orig"
+  run "$SM" inject -i "$D/fm.yml" "$D/big.sh"
+  [ "$status" -ne 0 ]
+  cmp "$D/big.sh" "$D/big.orig"
+}
+
+@test "inject refuses a NUL in FM.yml" {
+  printf 'a: b\000c\n' >"$D/fm.yml"
+  printf '#!/bin/sh\necho hi\n' >"$D/p.sh"
+  cp "$D/p.sh" "$D/p.orig"
+  run "$SM" inject -i "$D/fm.yml" "$D/p.sh"
+  [ "$status" -ne 0 ]
+  cmp "$D/p.sh" "$D/p.orig"
+}
+
+@test "clear and inject -f share the write guards: failed write, 64 KiB cap, NUL in FM.yml" {
+  cp "$D/a.sh" "$D/a.orig"
+  run bash -c "source '$SM'; trap '' XFSZ; ulimit -f 0; smatter clear -i '$D/a.sh'"
+  [ "$status" -ne 0 ]
+  cmp "$D/a.sh" "$D/a.orig"
+  printf 'title: new\n' >"$D/fm.yml"
+  run bash -c "source '$SM'; trap '' XFSZ; ulimit -f 0; smatter inject -f -i '$D/fm.yml' '$D/a.sh'"
+  [ "$status" -ne 0 ]
+  cmp "$D/a.sh" "$D/a.orig"
+  [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ]
+  printf 'title: x\000y\n' >"$D/nul.yml"
+  run "$SM" inject -f -i "$D/nul.yml" "$D/a.sh"
+  [ "$status" -ne 0 ]
+  cmp "$D/a.sh" "$D/a.orig"
+  # a valid file of 65,530 bytes with a small block: the new block would pass the cap
+  python3 -I - "$D/big.sh" <<'EOS'
+import sys
+d = b"#!/bin/sh\n#---\n#t: x\n#---\n"
+d += b"#" + b"y" * (65530 - len(d) - 2) + b"\n"
+open(sys.argv[1], "wb").write(d)
+EOS
+  [ "$(wc -c <"$D/big.sh")" -eq 65530 ]
+  cp "$D/big.sh" "$D/big.orig"
+  printf 'title: a long new title here\n' >"$D/fm2.yml"
+  run "$SM" inject -f -i "$D/fm2.yml" "$D/big.sh"
+  [ "$status" -ne 0 ]
+  cmp "$D/big.sh" "$D/big.orig"
+}
