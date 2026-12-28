@@ -1,0 +1,2 @@
+err-opens-on-line-21.sh:21: block opens after line 20
+exit: 1

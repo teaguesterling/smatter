@@ -1,0 +1,2 @@
+err-open-with-cr.sh:2: line starts with '#---' but is not exactly '#---'
+exit: 1

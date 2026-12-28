@@ -1,0 +1,2 @@
+err-dashx-before-open.sh:2: line starts with '#---' but is not exactly '#---'
+exit: 1

@@ -127,9 +127,10 @@ teardown() { rm -rf "$D"; }
   [ "$output" == $'#!/bin/sh\n#---\n#title: other\n# a comment\n#hosts: node01\n#---\necho hi' ]
 }
 
-@test "set with an empty value writes key and colon" {
+@test "set with an empty value is refused: an empty value is not in the grammar" {
   run "$SM" set "title:" "$D/a.sh"
-  [[ "$output" == *$'\n#title:\n'* ]]
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"#title:"* ]]
 }
 
 @test "add creates a block when there is none" {
@@ -209,4 +210,24 @@ teardown() { rm -rf "$D"; }
   run bash -c "source '$SM'; declare -F smatter; smatter get title '$D/a.sh'"
   [ "$status" -eq 0 ]
   [[ "$output" == $'smatter\ndemo' ]]
+}
+
+@test "a body NUL is valid, but no command rewrites a file that holds one" {
+  printf '#!/bin/sh\n#---\n#title: x\n#---\necho a\000b\n' >"$D/n.sh"
+  cp "$D/n.sh" "$D/n.orig"
+  run "$SM" validate "$D/n.sh"
+  [ "$status" -eq 0 ]
+  run "$SM" get title "$D/n.sh"
+  [ "$output" == x ]
+  run "$SM" set -i "title: y" "$D/n.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/n.sh" "$D/n.orig"
+  run "$SM" add -i "class: change" "$D/n.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/n.sh" "$D/n.orig"
+  run "$SM" rm -i title "$D/n.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/n.sh" "$D/n.orig"
+  run "$SM" split "$D/n.sh"
+  [ "$status" -eq 1 ]
 }

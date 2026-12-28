@@ -4,19 +4,23 @@
 # Grammar and commands: see README.md.
 
 # _sm_load FILE: read FILE into _sm_lines, set _sm_nonl (no final newline).
+# Lines split on LF only; a CR stays in the line. A NUL cannot live in a bash string, so it
+# becomes \x01: both are control bytes, and no rule tells them apart.
 _sm_load() {
   local f=$1
   _sm_lines=()
   _sm_nonl=0
-  mapfile -t _sm_lines < <(tr -d '\0' <"$f")
+  _sm_hasnul=0
+  LC_ALL=C grep -qaP '\x00' -- "$f" && _sm_hasnul=1
+  mapfile -t _sm_lines < <(LC_ALL=C tr '\0' '\001' <"$f")
   if [[ -s $f && -n $(tail -c1 "$f") ]]; then _sm_nonl=1; fi
 }
 
-# _sm_scan LABEL: parse _sm_lines. Sets _sm_open, _sm_close (indexes or -1),
-# _sm_errs (FILE:LINE: message), _sm_kidx and _sm_kval (key -> line index, value),
-# _sm_korder (keys in file order).
+# _sm_scan LABEL: parse _sm_lines by the rules of the Python parser (homelab actions, P1-P4).
+# Sets _sm_open, _sm_close (indexes or -1), _sm_errs (FILE:LINE: message),
+# _sm_kidx and _sm_kval (key -> line index, value), _sm_korder (keys in file order).
 _sm_scan() {
-  local label=$1 i n ln line state=pre seen=0 count=0 key
+  local label=$1 i n ln line end count=0 key
   local LC_ALL=C
   _sm_errs=()
   _sm_open=-1
@@ -25,72 +29,80 @@ _sm_scan() {
   unset _sm_kidx _sm_kval
   declare -gA _sm_kidx=() _sm_kval=()
   n=${#_sm_lines[@]}
-  local re_key='^#([a-z][a-z0-9_-]*):( (.*))?$'
+  local re_key='^#([a-z][a-z0-9_-]{0,31}): ([!-~]([ -~]*[!-~])?)$'
+  local re_plain='^(#|# [ -~]*)$' re_bad='[^ -~]' re_high='[^'$'\001''-'$'\177'']'
+  # The block opens at the first line that is exactly '#---'. Before it: blank lines and
+  # '#' lines only. A line that starts with '#---' but is not exact is an error.
   for ((i = 0; i < n; i++)); do
-    ln=$((i + 1))
-    line=${_sm_lines[i]%$'\r'}
-    case $state in
-      pre | body)
-        if [[ $line == '#---' ]]; then
-          if ((seen)); then
-            _sm_errs+=("$label:$ln: second front matter block")
-          elif [[ $state == body ]]; then
-            _sm_errs+=("$label:$ln: front matter after the first command")
-          else
-            seen=1
-            state=in
-            _sm_open=$i
-            count=0
-          fi
-        elif [[ $state == pre && ($line == \#* || $line =~ ^[[:space:]]*$) ]]; then
-          :
-        else
-          state=body
-        fi
-        ;;
-      in)
-        if [[ $line == '#---' ]]; then
-          _sm_close=$i
-          state=pre
-          continue
-        fi
-        count=$((count + 1))
-        ((count == 65)) && _sm_errs+=("$label:$ln: block has more than 64 lines")
-        if ((${#line} > 512)); then
-          _sm_errs+=("$label:$ln: line is longer than 512 bytes")
-        fi
-        if [[ $line =~ [^$'\x01'-$'\x7f'] ]]; then
-          _sm_errs+=("$label:$ln: non-ASCII byte")
-        fi
-        if [[ $line =~ $re_key ]]; then
-          key=${BASH_REMATCH[1]}
-          if [[ -n ${_sm_kidx[$key]+x} ]]; then
-            _sm_errs+=("$label:$ln: duplicate key '$key'")
-          else
-            _sm_kidx[$key]=$i
-            _sm_kval[$key]=${BASH_REMATCH[3]}
-            _sm_korder+=("$key")
-          fi
-        elif [[ $line == '#' || $line == '# '* ]]; then
-          :
-        else
-          _sm_errs+=("$label:$ln: bad line in block (want '#key: value', '# text' or '#')")
-        fi
-        ;;
-    esac
+    line=${_sm_lines[i]}
+    if [[ $line == '#---' ]]; then
+      _sm_open=$i
+      break
+    fi
+    if [[ $line == '#---'* ]]; then
+      _sm_errs+=("$label:$((i + 1)): line starts with '#---' but is not exactly '#---'")
+      return
+    fi
+    [[ $line == '' || $line == '#'* ]] || break
   done
-  if [[ $state == in ]]; then
-    _sm_errs+=("$label:$((_sm_open + 1)): unclosed block (no closing '#---')")
-    _sm_close=-1
+  if ((_sm_open < 0)); then
+    for ((i = 0; i < n; i++)); do
+      if [[ ${_sm_lines[i]} == '#---' ]]; then
+        _sm_errs+=("$label:$((i + 1)): front matter after the first command")
+      fi
+    done
+    return 0
   fi
-}
-
-# _sm_nul FILE LABEL: add an error for each line holding a NUL byte.
-_sm_nul() {
-  local f=$1 label=$2 l
-  while IFS= read -r l; do
-    [[ -n $l ]] && _sm_errs+=("$label:$l: NUL byte")
-  done < <(LC_ALL=C grep -anP '\x00' -- "$f" | cut -d: -f1)
+  if ((_sm_open >= 20)); then
+    _sm_errs+=("$label:$((_sm_open + 1)): block opens after line 20")
+    _sm_open=-1
+    return
+  fi
+  end=$n
+  for ((i = _sm_open + 1; i < n; i++)); do
+    if [[ ${_sm_lines[i]} == '#---' ]]; then
+      _sm_close=$i
+      end=$i
+      break
+    fi
+  done
+  for ((i = _sm_open + 1; i < end; i++)); do
+    ln=$((i + 1))
+    line=${_sm_lines[i]}
+    count=$((count + 1))
+    ((count == 65)) && _sm_errs+=("$label:$ln: block has more than 64 lines")
+    if ((${#line} > 512)); then
+      _sm_errs+=("$label:$ln: line is longer than 512 bytes")
+    fi
+    if [[ $line =~ $re_bad ]]; then
+      if [[ $line =~ $re_high ]]; then
+        _sm_errs+=("$label:$ln: non-ASCII byte")
+      else
+        _sm_errs+=("$label:$ln: control byte")
+      fi
+      continue
+    fi
+    if [[ $line =~ $re_key ]]; then
+      key=${BASH_REMATCH[1]}
+      if [[ -n ${_sm_kidx[$key]+x} ]]; then
+        _sm_errs+=("$label:$ln: duplicate key '$key'")
+      else
+        _sm_kidx[$key]=$i
+        _sm_kval[$key]=${BASH_REMATCH[2]}
+        _sm_korder+=("$key")
+      fi
+    elif [[ ! $line =~ $re_plain ]]; then
+      _sm_errs+=("$label:$ln: bad line in block (want '#key: value', '# text' or '#')")
+    fi
+  done
+  if ((_sm_close < 0)); then
+    _sm_errs+=("$label:$((_sm_open + 1)): unclosed block (no closing '#---')")
+    return
+  fi
+  # A second exact '#---' line after the close is an error. '#---x' is not.
+  for ((i = _sm_close + 1; i < n; i++)); do
+    [[ ${_sm_lines[i]} == '#---' ]] && _sm_errs+=("$label:$((i + 1)): second front matter block")
+  done
   return 0
 }
 
@@ -101,9 +113,12 @@ _sm_check() {
     _sm_errs=("$f:0: cannot read file")
     return 1
   fi
+  if (($(wc -c <"$f") > 65536)); then
+    _sm_errs=("$f:0: file is larger than 64 KiB")
+    return 1
+  fi
   _sm_load "$f"
   _sm_scan "$f"
-  _sm_nul "$f" "$f"
   ((${#_sm_errs[@]} == 0))
 }
 
@@ -138,9 +153,15 @@ _sm_print() {
   done
 }
 
+# _sm_nul_refuse: a NUL in the body is valid, but bash cannot hold it, so a rewrite would change it.
+_sm_nul_refuse() {
+  printf 'smatter: the file holds a NUL byte; it is valid but smatter cannot rewrite it\n' >&2
+}
+
 # _sm_finish FILE INPLACE: re-check the result, then write it.
 _sm_finish() {
   local f=$1 inplace=$2 tmp
+  if ((_sm_hasnul)); then _sm_nul_refuse; return 1; fi
   _sm_lines=("${_sm_new[@]}")
   _sm_scan "$f"
   if ((${#_sm_errs[@]})); then
@@ -241,6 +262,10 @@ smatter() {
         _sm_fail_checked
         return
       }
+      if ((_sm_hasnul)); then
+        _sm_nul_refuse
+        return 1
+      fi
       if ((_sm_open < 0)); then
         _sm_new=("${_sm_lines[@]}")
         _sm_print
