@@ -317,3 +317,96 @@ EOS
   [ "$status" -eq 0 ]
   grep -q '^#title: via fd$' "$D/p.sh"
 }
+
+# A stand-in tr on PATH: call number $TR_FAIL_ON passes 12 bytes and then exits 1; others run the real tr.
+make_bad_tr() {
+  mkdir -p "$D/bin"
+  REAL_TR=$(command -v tr)
+  cat >"$D/bin/tr" <<EOS
+#!/bin/bash
+n=\$(cat "$D/trcount" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo "\$n" >"$D/trcount"
+if [ "\$n" -eq "\${TR_FAIL_ON:-0}" ]; then head -c 12; exit 1; fi
+exec "$REAL_TR" "\$@"
+EOS
+  chmod +x "$D/bin/tr"
+}
+
+# bad_read_case N CMD...: run each command in command and sourced mode with call N of tr failing.
+bad_read_case() {
+  local n=$1 mode
+  shift
+  for mode in cmd src; do
+    printf '#!/bin/sh\n#---\n#title: demo\n#---\necho x\n' >"$D/t.sh"
+    printf 'title: new\nowner: me\n' >"$D/fm.yml"
+    cp "$D/t.sh" "$D/t.orig"
+    rm -f "$D/trcount"
+    if [ "$mode" = cmd ]; then
+      PATH="$D/bin:$PATH" TR_FAIL_ON=$n run "$SM" "$@"
+    else
+      PATH="$D/bin:$PATH" TR_FAIL_ON=$n run bash -c 'source "$1"; shift; smatter "$@"' _ "$SM" "$@"
+    fi
+    [ "$status" -ne 0 ] || { echo "exit 0 in $mode mode: $*"; return 1; }
+    cmp "$D/t.sh" "$D/t.orig" || { echo "script changed in $mode mode: $*"; return 1; }
+    [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ] || { echo "temp file left in $mode mode: $*"; return 1; }
+  done
+}
+
+@test "a failed read of the script (tr fails after 12 bytes) writes nothing: set, rm, inject" {
+  make_bad_tr
+  bad_read_case 1 set -i 'title: other' "$D/t.sh"
+  bad_read_case 1 rm -i title "$D/t.sh"
+  bad_read_case 1 add -i 'x: 1' "$D/t.sh"
+  bad_read_case 1 inject -i "$D/fm.yml" "$D/t.sh"
+}
+
+@test "a failed read of FM.yml (tr fails after 12 bytes) writes nothing: inject" {
+  make_bad_tr
+  printf '#!/bin/sh\necho x\n' >"$D/t.sh"
+  for mode in cmd src; do
+    printf 'title: new\nowner: me\n' >"$D/fm.yml"
+    cp "$D/t.sh" "$D/t.orig"
+    rm -f "$D/trcount"
+    if [ "$mode" = cmd ]; then
+      PATH="$D/bin:$PATH" TR_FAIL_ON=2 run "$SM" inject -i "$D/fm.yml" "$D/t.sh"
+    else
+      PATH="$D/bin:$PATH" TR_FAIL_ON=2 run bash -c 'source "$1"; smatter inject -i "$2" "$3"' _ "$SM" "$D/fm.yml" "$D/t.sh"
+    fi
+    [ "$status" -ne 0 ]
+    cmp "$D/t.sh" "$D/t.orig"
+    [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ]
+  done
+}
+
+@test "inject - with stdin closed exits 1 and writes nothing" {
+  printf '#!/bin/sh\necho x\n' >"$D/t.sh"
+  cp "$D/t.sh" "$D/t.orig"
+  run timeout 5 bash -c '"$1" inject -i - "$2" <&-' _ "$SM" "$D/t.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/t.sh" "$D/t.orig"
+  run timeout 5 bash -c 'source "$1"; smatter inject -i - "$2" <&-' _ "$SM" "$D/t.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/t.sh" "$D/t.orig"
+}
+
+@test "inject refuses an FM.yml over 64 KiB before it is held in a variable; script unchanged" {
+  printf '#!/bin/sh\necho x\n' >"$D/t.sh"
+  cp "$D/t.sh" "$D/t.orig"
+  head -c 65537 /dev/zero | tr '\0' 'a' >"$D/big.yml"
+  run "$SM" inject -i "$D/big.yml" "$D/t.sh"
+  [ "$status" -eq 1 ]
+  [[ $output == *"larger than 64 KiB"* ]]
+  cmp "$D/t.sh" "$D/t.orig"
+  run bash -c "source '$SM'; smatter inject -i '$D/big.yml' '$D/t.sh'"
+  [ "$status" -eq 1 ]
+  [[ $output == *"larger than 64 KiB"* ]]
+  cmp "$D/t.sh" "$D/t.orig"
+  run bash -c "head -c 70000 /dev/zero | tr '\0' 'a' | timeout 5 '$SM' inject -i - '$D/t.sh'"
+  [ "$status" -eq 1 ]
+  [[ $output == *"larger than 64 KiB"* ]]
+  cmp "$D/t.sh" "$D/t.orig"
+  head -c 65536 /dev/zero | tr '\0' 'a' >"$D/edge.yml"
+  run "$SM" inject -i "$D/edge.yml" "$D/t.sh"
+  [[ $output != *"larger than 64 KiB"* ]]
+}

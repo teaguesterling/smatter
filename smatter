@@ -7,13 +7,43 @@
 # Lines split on LF only; a CR stays in the line. A NUL cannot live in a bash string, so it
 # becomes \x01: both are control bytes, and no rule tells them apart.
 _sm_load() {
-  local f=$1
+  local f=$1 data rc
   _sm_lines=()
   _sm_nonl=0
   _sm_hasnul=0
-  LC_ALL=C grep -qaP '\x00' -- "$f" && _sm_hasnul=1
-  mapfile -t _sm_lines < <(LC_ALL=C tr '\0' '\001' <"$f")
-  if [[ -s $f && -n $(tail -c1 "$f") ]]; then _sm_nonl=1; fi
+  # Read in a command substitution so a read that fails half way fails here, not silently.
+  # The x keeps the final newline; it is removed after.
+  data=$(LC_ALL=C tr '\0' '\001' <"$f" && printf x) || {
+    _sm_errs=("$f:0: cannot read file")
+    return 1
+  }
+  data=${data%x}
+  LC_ALL=C grep -qaP '\x00' -- "$f"
+  rc=$?
+  if ((rc == 0)); then
+    _sm_hasnul=1
+  elif ((rc != 1)); then
+    _sm_errs=("$f:0: cannot read file")
+    return 1
+  fi
+  mapfile -t _sm_lines < <(printf '%s' "$data")
+  # A final byte that is not a newline: from the data just read, not from a second read.
+  if [[ -n $data && $data != *$'\n' ]]; then _sm_nonl=1; fi
+}
+
+# _sm_readfm FM: read the front matter file (or /dev/stdin) into _sm_fmdata, NULs as \x01.
+# Fails when the read fails or the data is over 64 KiB; head stops the read at 64 KiB + 1.
+_sm_readfm() {
+  local LC_ALL=C
+  _sm_fmdata=$(set -o pipefail; head -c 65537 -- "$1" 2>/dev/null | tr '\0' '\001' && printf x) || {
+    printf '%s:0: cannot read front matter file\n' "$1" >&2
+    return 1
+  }
+  _sm_fmdata=${_sm_fmdata%x}
+  if ((${#_sm_fmdata} > 65536)); then
+    printf '%s:0: front matter file is larger than 64 KiB, nothing written\n' "$1" >&2
+    return 1
+  fi
 }
 
 # _sm_scan LABEL: parse _sm_lines by the rules of the reference Python parser.
@@ -117,7 +147,7 @@ _sm_check() {
     _sm_errs=("$f:0: file is larger than 64 KiB")
     return 1
   fi
-  _sm_load "$f"
+  _sm_load "$f" || return 1
   _sm_scan "$f"
   ((${#_sm_errs[@]} == 0))
 }
@@ -299,7 +329,14 @@ smatter() {
       }
       local fm=$1
       f=$2
-      [[ $fm == - ]] && fm=/dev/stdin
+      if [[ $fm == - ]]; then
+        # Closed stdin: refuse at once; reading it can wait forever.
+        [[ -e /dev/stdin ]] || {
+          printf 'smatter: stdin is closed\n' >&2
+          return 1
+        }
+        fm=/dev/stdin
+      fi
       _sm_check "$f" || {
         _sm_fail_checked
         return
@@ -310,13 +347,9 @@ smatter() {
       fi
       local fmlines=() out=()
       # A NUL becomes \x01, a control byte, so the scan refuses it.
-      # Read in a command substitution so a failed read (missing, unreadable, a folder) fails here.
-      local fmdata
-      fmdata=$(LC_ALL=C tr '\0' '\001' <"$fm" 2>/dev/null && printf x) || {
-        printf '%s:0: cannot read front matter file\n' "$fm" >&2
-        return 1
-      }
-      fmdata=${fmdata%x}
+      # A failed read (missing, unreadable, a folder, closed or cut off) fails here.
+      _sm_readfm "$fm" || return 1
+      local fmdata=$_sm_fmdata
       mapfile -t fmlines < <(printf '%s' "$fmdata")
       for item in "${fmlines[@]}"; do
         out+=("#${item%$'\r'}")
