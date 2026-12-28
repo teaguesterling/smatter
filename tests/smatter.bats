@@ -379,6 +379,63 @@ bad_read_case() {
   done
 }
 
+# A stand-in wc on PATH: mode "fail" exits 1 with no output; mode "empty" prints nothing and exits 0.
+make_bad_wc() {
+  mkdir -p "$D/bin"
+  export REAL_WC D
+  REAL_WC=$(command -v wc)
+  cat >"$D/bin/wc" <<'EOS'
+#!/bin/bash
+n=$(cat "$D/wccount" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" >"$D/wccount"
+[ "$n" -lt "${WC_FROM:-1}" ] && exec "$REAL_WC" "$@"
+cat >/dev/null
+[ "$WC_MODE" = empty ] && exit 0
+exit 1
+EOS
+  chmod +x "$D/bin/wc"
+}
+
+# bad_wc_case MODE CMD...: run in command and sourced mode with a wc that fails or prints nothing.
+bad_wc_case() {
+  local wmode=$1 mode
+  shift
+  for mode in cmd src; do
+    printf '#!/bin/sh\n#---\n#title: demo\n#---\necho x\n' >"$D/t.sh"
+    printf 'title: new\nowner: me\n' >"$D/fm.yml"
+    cp "$D/t.sh" "$D/t.orig"
+    rm -f "$D/wccount"
+    if [ "$mode" = cmd ]; then
+      PATH="$D/bin:$PATH" WC_MODE=$wmode run "$SM" "$@"
+    else
+      PATH="$D/bin:$PATH" WC_MODE=$wmode run bash -c 'source "$1"; shift; smatter "$@"' _ "$SM" "$@"
+    fi
+    [ "$status" -ne 0 ] || { echo "exit 0 in $mode mode, wc $wmode: $*"; return 1; }
+    cmp "$D/t.sh" "$D/t.orig" || { echo "script changed in $mode mode, wc $wmode: $*"; return 1; }
+    [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ] || { echo "temp file left in $mode mode, wc $wmode: $*"; return 1; }
+  done
+}
+
+@test "a wc that fails or prints nothing writes nothing: set, add, rm, inject" {
+  make_bad_wc
+  local w
+  for w in fail empty; do
+    bad_wc_case $w set -i 'title: other' "$D/t.sh"
+    bad_wc_case $w add -i 'x: 1' "$D/t.sh"
+    bad_wc_case $w rm -i title "$D/t.sh"
+    bad_wc_case $w inject -i "$D/fm.yml" "$D/t.sh"
+  done
+}
+
+@test "a wc that fails on the result size check (second call) writes nothing" {
+  make_bad_wc
+  export WC_FROM=2
+  bad_wc_case fail set -i 'title: other' "$D/t.sh"
+  bad_wc_case empty set -i 'title: other' "$D/t.sh"
+  bad_wc_case fail inject -i "$D/fm.yml" "$D/t.sh"
+}
+
 @test "inject - with stdin closed exits 1 and writes nothing" {
   printf '#!/bin/sh\necho x\n' >"$D/t.sh"
   cp "$D/t.sh" "$D/t.orig"
