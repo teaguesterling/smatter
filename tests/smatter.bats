@@ -231,3 +231,90 @@ teardown() { rm -rf "$D"; }
   run "$SM" split "$D/n.sh"
   [ "$status" -eq 1 ]
 }
+
+@test "inject -f replaces an existing block; --force and -i -f work too" {
+  printf 'title: new\n' >"$D/fm.yml"
+  run "$SM" inject "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 1 ]
+  run "$SM" inject -f "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\n#---\n#title: new\n#---\necho hi' ]
+  run "$SM" inject --force "$D/fm.yml" "$D/a.sh"
+  [ "$output" == $'#!/bin/sh\n#---\n#title: new\n#---\necho hi' ]
+  # not in place: file unchanged
+  [ "$(wc -l <"$D/a.sh")" -eq 7 ]
+  run "$SM" inject -i -f "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(cat "$D/a.sh")" == $'#!/bin/sh\n#---\n#title: new\n#---\necho hi' ]
+  printf '#!/bin/sh\n#---\n#title: x\n#---\ntrue\n' >"$D/c.sh"
+  run "$SM" inject -f -i "$D/fm.yml" "$D/c.sh"
+  [ "$(cat "$D/c.sh")" == $'#!/bin/sh\n#---\n#title: new\n#---\ntrue' ]
+}
+
+@test "inject -f on a file with no block acts as inject" {
+  printf '#!/bin/sh\ntrue\n' >"$D/b.sh"
+  printf 'title: x\n' >"$D/fm.yml"
+  run "$SM" inject -f "$D/fm.yml" "$D/b.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\n#---\n#title: x\n#---\ntrue' ]
+}
+
+@test "inject -f refuses an invalid existing block and invalid new front matter; nothing is written" {
+  printf '#!/bin/sh\n#---\nbad\n#---\ntrue\n' >"$D/b.sh"
+  cp "$D/b.sh" "$D/b.orig"
+  printf 'title: x\n' >"$D/fm.yml"
+  run "$SM" inject -i -f "$D/fm.yml" "$D/b.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/b.sh" "$D/b.orig"
+  printf 'not valid\n' >"$D/fm.yml"
+  cp "$D/a.sh" "$D/a.orig"
+  run "$SM" inject -i -f "$D/fm.yml" "$D/a.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/a.sh" "$D/a.orig"
+}
+
+@test "clear removes the block; -i edits in place and keeps the mode" {
+  run "$SM" clear "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\necho hi' ]
+  [ "$(wc -l <"$D/a.sh")" -eq 7 ]
+  chmod 750 "$D/a.sh"
+  run "$SM" clear -i "$D/a.sh"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(cat "$D/a.sh")" == $'#!/bin/sh\necho hi' ]
+  [ "$(stat -c %a "$D/a.sh")" == 750 ]
+  [ -z "$(ls -A "$D" | grep '^\.smatter')" ]
+}
+
+@test "clear of a file with no block leaves it as is and exits 0" {
+  printf '#!/bin/sh\ntrue' >"$D/b.sh"
+  cp "$D/b.sh" "$D/b.orig"
+  run "$SM" clear "$D/b.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'#!/bin/sh\ntrue' ]
+  run "$SM" clear -i "$D/b.sh"
+  [ "$status" -eq 0 ]
+  cmp "$D/b.sh" "$D/b.orig"
+}
+
+@test "clear of an invalid block exits 1 and writes nothing" {
+  printf '#!/bin/sh\n#---\nbad\n#---\ntrue\n' >"$D/b.sh"
+  cp "$D/b.sh" "$D/b.orig"
+  run "$SM" clear -i "$D/b.sh"
+  [ "$status" -eq 1 ]
+  cmp "$D/b.sh" "$D/b.orig"
+}
+
+@test "clear then inject round-trips; clear usage errors exit 64" {
+  run "$SM" clear
+  [ "$status" -eq 64 ]
+  run "$SM" clear a b
+  [ "$status" -eq 64 ]
+  printf 'title: x\n' >"$D/fm.yml"
+  printf '#!/bin/sh\ntrue\n' >"$D/b.sh"
+  "$SM" inject -i "$D/fm.yml" "$D/b.sh"
+  "$SM" clear -i "$D/b.sh"
+  [ "$(cat "$D/b.sh")" == $'#!/bin/sh\ntrue' ]
+}

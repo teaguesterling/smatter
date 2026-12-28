@@ -31,7 +31,8 @@ Commands that change a file write the result to stdout. With `-i` they edit the 
 | Command | Does |
 |---|---|
 | `smatter extract FILE` | `key: value` lines (comments dropped) to stdout. |
-| `smatter inject [-i] FM.yml FILE` | Put `FM.yml` (each line gets a `#`) in a new block after the shebang and scheduler lines. `FM.yml` of `-` is stdin. Fails if the file has a block. |
+| `smatter inject [-i] [-f\|--force] FM.yml FILE` | Put `FM.yml` (each line gets a `#`) in a new block after the shebang and scheduler lines. `FM.yml` of `-` is stdin. Fails if the file has a block, unless `-f` or `--force`: then the old block is replaced. |
+| `smatter clear [-i] FILE` | Remove the block. A file with no block is written unchanged, exit 0. |
 | `smatter validate FILE` | Exit 0 if valid (no block is valid). Else exit 1 and one line per error: `FILE:LINE: message` on stdout. |
 | `smatter add [-i] "k: v"... FILE` | Add keys; an existing key is left alone. Creates the block if none. |
 | `smatter set [-i] "k: v"... FILE` | As `add`, but an existing key is replaced in place. |
@@ -40,6 +41,110 @@ Commands that change a file write the result to stdout. With `-i` they edit the 
 | `smatter split FILE` | The block to stderr, the rest of the script to stdout. |
 
 Every command that reads a block validates it first and exits 1 with the errors on stderr. A change that would make an invalid block is refused and nothing is written. Usage errors exit 64.
+
+## Examples
+
+Each example was run; the output is real. `job.sh` starts as:
+
+```sh
+#!/bin/sh
+#SBATCH -c 4
+echo go
+```
+
+`fm.yml` holds `title: nightly` and `hosts: node01`.
+
+**inject**: add a block. The file is not changed without `-i`.
+
+```console
+$ smatter inject fm.yml job.sh
+#!/bin/sh
+#SBATCH -c 4
+#---
+#title: nightly
+#hosts: node01
+#---
+echo go
+$ smatter inject -i fm.yml job.sh        # now the file has the block
+$ smatter inject fm.yml job.sh
+job.sh:3: file already has a front matter block     # exit 1
+```
+
+**inject -f**: replace the block. `fm2.yml` holds `title: weekly`.
+
+```console
+$ smatter inject -f fm2.yml job.sh
+#!/bin/sh
+#SBATCH -c 4
+#---
+#title: weekly
+#---
+echo go
+```
+
+**clear**: remove the block.
+
+```console
+$ smatter clear job.sh
+#!/bin/sh
+#SBATCH -c 4
+echo go
+```
+
+**extract**, **get**, **validate**:
+
+```console
+$ smatter extract job.sh
+title: nightly
+hosts: node01
+$ smatter get title job.sh
+nightly
+$ smatter get nope job.sh; echo $?
+2
+$ smatter validate job.sh; echo $?
+0
+```
+
+**add**, **set**, **rm** (shown without `-i`; output trimmed to the block):
+
+```console
+$ smatter add "class: change" job.sh
+...
+#title: nightly
+#hosts: node01
+#class: change
+#---
+$ smatter set "title: hourly" job.sh
+...
+#title: hourly
+#hosts: node01
+$ smatter rm hosts job.sh
+...
+#title: nightly
+#---
+```
+
+**split**: the block goes to stderr, the script to stdout.
+
+```console
+$ smatter split job.sh 2>block.txt
+#!/bin/sh
+#SBATCH -c 4
+echo go
+$ cat block.txt
+---
+title: nightly
+hosts: node01
+---
+```
+
+An invalid block:
+
+```console
+$ smatter validate bad.sh; echo $?
+bad.sh:3: bad line in block (want '#key: value', '# text' or '#')
+1
+```
 
 ## Tests
 

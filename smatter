@@ -189,7 +189,8 @@ _sm_insert_block() {
 _sm_usage() {
   cat >&2 <<'EOF'
 usage: smatter extract FILE
-       smatter inject [-i] FM.yml FILE
+       smatter inject [-i] [-f|--force] FM.yml FILE
+       smatter clear [-i] FILE
        smatter validate FILE
        smatter add|set [-i] "key: value"... FILE
        smatter rm [-i] KEY... FILE
@@ -200,18 +201,18 @@ EOF
 }
 
 smatter() {
-  local cmd=${1:-} inplace=0 f k item i
+  local cmd=${1:-} inplace=0 force=0 f k item i
   [[ -n $cmd ]] || {
     _sm_usage
     return
   }
   shift
   case $cmd in
-    inject | add | set | rm)
-      if [[ ${1:-} == -i ]]; then
-        inplace=1
+    inject | add | set | rm | clear)
+      while [[ ${1:-} == -i || ($cmd == inject && ${1:-} == @(-f|--force)) ]]; do
+        if [[ $1 == -i ]]; then inplace=1; else force=1; fi
         shift
-      fi
+      done
       ;;
   esac
   case $cmd in
@@ -298,7 +299,7 @@ smatter() {
         _sm_fail_checked
         return
       }
-      if ((_sm_open >= 0)); then
+      if ((_sm_open >= 0 && !force)); then
         printf '%s:%d: file already has a front matter block\n' "$f" $((_sm_open + 1)) >&2
         return 1
       fi
@@ -307,8 +308,34 @@ smatter() {
       for item in "${fmlines[@]}"; do
         out+=("#${item%$'\r'}")
       done
+      if ((_sm_open >= 0)); then
+        _sm_lines=("${_sm_lines[@]:0:_sm_open}" "${_sm_lines[@]:_sm_close+1}")
+      fi
       _sm_new=("${_sm_lines[@]}")
       _sm_insert_block "$(_sm_where)" "${out[@]}"
+      _sm_finish "$f" "$inplace"
+      ;;
+    clear)
+      ((${#} == 1)) || {
+        _sm_usage
+        return
+      }
+      f=$1
+      _sm_check "$f" || {
+        _sm_fail_checked
+        return
+      }
+      if ((_sm_hasnul)); then
+        _sm_nul_refuse
+        return 1
+      fi
+      if ((_sm_open < 0)); then
+        ((inplace)) && return 0
+        _sm_new=("${_sm_lines[@]}")
+        _sm_print
+        return 0
+      fi
+      _sm_new=("${_sm_lines[@]:0:_sm_open}" "${_sm_lines[@]:_sm_close+1}")
       _sm_finish "$f" "$inplace"
       ;;
     add | set)
