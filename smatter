@@ -16,7 +16,7 @@ _sm_load() {
   if [[ -s $f && -n $(tail -c1 "$f") ]]; then _sm_nonl=1; fi
 }
 
-# _sm_scan LABEL: parse _sm_lines by the rules of the Python parser (homelab actions, P1-P4).
+# _sm_scan LABEL: parse _sm_lines by the rules of the reference Python parser.
 # Sets _sm_open, _sm_close (indexes or -1), _sm_errs (FILE:LINE: message),
 # _sm_kidx and _sm_kval (key -> line index, value), _sm_korder (keys in file order).
 _sm_scan() {
@@ -169,11 +169,17 @@ _sm_finish() {
     _sm_fail_checked
     return 1
   fi
+  if (($(_sm_print | wc -c) > 65536)); then
+    printf 'smatter: the result would be larger than 64 KiB, nothing written\n' >&2
+    return 1
+  fi
   if ((inplace)); then
     tmp=$(mktemp "$(dirname -- "$f")/.smatter.XXXXXX") || return 1
-    _sm_print >"$tmp"
-    chmod --reference="$f" -- "$tmp"
-    mv -f -- "$tmp" "$f"
+    if ! { _sm_print >"$tmp" && chmod --reference="$f" -- "$tmp" && mv -f -- "$tmp" "$f"; }; then
+      rm -f -- "$tmp"
+      printf 'smatter: write failed, %s is unchanged\n' "$f" >&2
+      return 1
+    fi
   else
     _sm_print
   fi
@@ -303,7 +309,8 @@ smatter() {
         return 1
       fi
       local fmlines=() out=()
-      mapfile -t fmlines <"$fm"
+      # A NUL becomes \x01, a control byte, so the scan refuses it.
+      mapfile -t fmlines < <(LC_ALL=C tr '\0' '\001' <"$fm")
       for item in "${fmlines[@]}"; do
         out+=("#${item%$'\r'}")
       done

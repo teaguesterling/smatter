@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the golden cases for the CISO rules P1-P4 (homelab #525 actions design).
+"""Write the golden cases for the grammar rules of the reference Python parser.
 
 Files with control bytes are easier to write from here than by hand. The expected text of each
 case is written here from the rule, not by running smatter. Run: python3 -I tests/make_cases.py
@@ -60,7 +60,7 @@ put("err-opens-on-line-21", b"#!/bin/sh\n" + b"# c\n" * 19 + b"#---\n" + FM + TA
 put("valid-opens-on-line-20", b"#!/bin/sh\n" + b"# c\n" * 18 + b"#---\n" + FM + TAIL, [], 0)
 
 # P2: the body after the block may hold anything, a NUL too.
-# CISO note 1: a '#---x' line after the closing line is no error; only an exact '#---' is.
+# Rule: a '#---x' line after the closing line is no error; only an exact '#---' is.
 put("valid-body-anything", HEAD + FM + TAIL
     + b"echo \x0b\x0c\x1c\r\x00 caf\xc3\xa9 \x7f\n#---x\n# #---\necho '#---'\n", [], 0)
 put("valid-dashx-after-close", HEAD + FM + TAIL + b"#---x\n", [], 0)

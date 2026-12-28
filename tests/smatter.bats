@@ -231,3 +231,38 @@ teardown() { rm -rf "$D"; }
   run "$SM" split "$D/n.sh"
   [ "$status" -eq 1 ]
 }
+
+@test "a failed temp write leaves the script as it was and no temp file" {
+  cp "$D/a.sh" "$D/a.orig"
+  run bash -c "source '$SM'; trap '' XFSZ; ulimit -f 0; smatter set -i 'title: other' '$D/a.sh'"
+  [ "$status" -ne 0 ]
+  cmp "$D/a.sh" "$D/a.orig"
+  [ -z "$(ls -A "$D" | grep '^\.smatter\.')" ]
+}
+
+@test "a result over 64 KiB is refused and nothing is written" {
+  python3 -I - "$D/big.sh" <<'EOS'
+import sys
+head = b"#!/bin/sh\n"
+body = b"echo " + b"a" * 100 + b"\n"
+data = head + body
+pad = 65530 - len(data)
+data += b"#" + b"y" * (pad - 2) + b"\n"
+open(sys.argv[1], "wb").write(data)
+EOS
+  [ "$(wc -c <"$D/big.sh")" -eq 65530 ]
+  printf 'title: t\n' >"$D/fm.yml"
+  cp "$D/big.sh" "$D/big.orig"
+  run "$SM" inject -i "$D/fm.yml" "$D/big.sh"
+  [ "$status" -ne 0 ]
+  cmp "$D/big.sh" "$D/big.orig"
+}
+
+@test "inject refuses a NUL in FM.yml" {
+  printf 'a: b\000c\n' >"$D/fm.yml"
+  printf '#!/bin/sh\necho hi\n' >"$D/p.sh"
+  cp "$D/p.sh" "$D/p.orig"
+  run "$SM" inject -i "$D/fm.yml" "$D/p.sh"
+  [ "$status" -ne 0 ]
+  cmp "$D/p.sh" "$D/p.orig"
+}

@@ -22,11 +22,11 @@ echo script goes here
 2. Inside, each line is `#key: value` (key `[a-z][a-z0-9_-]{0,31}`, one space after the colon, a value that is not empty and has no leading or trailing space), `# any text`, or `#` alone. Any other line is an error.
 3. A key appears at most once. Inside the block every byte is 0x20 to 0x7e (no CR, tab, NUL, DEL), at most 512 bytes a line, at most 64 lines. Only one block. The body after the block may hold anything.
 
-These rules equal the Python parser of homelab `actions/lib/actionfile.py`, which is the authority. `smatter validate` is advice for authors.
+These rules equal the reference Python parser, which is the authority. `smatter validate` is advice for authors.
 
 ## Commands
 
-Commands that change a file write the result to stdout. With `-i` they edit the file in place (temp file in the same folder, then `mv`; the mode is kept).
+Commands that change a file write the result to stdout. With `-i` they edit the file in place (temp file in the same folder, then `mv`; the mode is kept). On a symlink, `-i` replaces the link with a plain file and leaves the target unchanged.
 
 | Command | Does |
 |---|---|
