@@ -612,6 +612,19 @@ bad_wc_case() {
   bad_read_case 2 inject -f -i "$D/fm.yml" "$D/t.sh"
 }
 
+@test "a wc that fails or prints nothing writes nothing: clear -i and inject -f -i, first and second call" {
+  make_bad_wc
+  local w
+  for w in fail empty; do
+    export WC_FROM=1
+    bad_wc_case $w clear -i "$D/t.sh"
+    bad_wc_case $w inject -f -i "$D/fm.yml" "$D/t.sh"
+    export WC_FROM=2
+    bad_wc_case $w clear -i "$D/t.sh"
+    bad_wc_case $w inject -f -i "$D/fm.yml" "$D/t.sh"
+  done
+}
+
 @test "inject -f refuses an FM.yml over 64 KiB and keeps the old block" {
   printf '#!/bin/sh\n#---\n#title: demo\n#---\necho x\n' >"$D/t.sh"
   cp "$D/t.sh" "$D/t.orig"
