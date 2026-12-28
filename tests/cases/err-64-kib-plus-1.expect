@@ -1,0 +1,2 @@
+err-64-kib-plus-1.sh:0: file is larger than 64 KiB
+exit: 1

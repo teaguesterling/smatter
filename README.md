@@ -18,13 +18,15 @@ Install: copy `smatter` onto your `PATH`. Tests need [bats](https://github.com/b
 echo script goes here
 ```
 
-1. The block opens and closes with a line that is exactly `#---`. It comes before the first line that is not a comment or blank. Shebang and `#SBATCH` lines before it are not part of it.
-2. Inside, each line is `#key: value` (key `[a-z][a-z0-9_-]*`, no space after `#`), `# any text`, or `#` alone. Any other line is an error.
-3. A key appears at most once. ASCII only, no NUL, at most 512 bytes a line, at most 64 lines in the block. Only one block.
+1. The block opens and closes with a line that is exactly `#---`. It opens in the first 20 lines, before the first line that is not a comment or an empty line. A line that starts with `#---` but is not exact (`#---x`, `#--- `, `#---` with a CR) before the opening line is an error. The file is at most 64 KiB.
+2. Inside, each line is `#key: value` (key `[a-z][a-z0-9_-]{0,31}`, one space after the colon, a value that is not empty and has no leading or trailing space), `# any text`, or `#` alone. Any other line is an error.
+3. A key appears at most once. Inside the block every byte is 0x20 to 0x7e (no CR, tab, NUL, DEL), at most 512 bytes a line, at most 64 lines. Only one block. The body after the block may hold anything.
+
+These rules equal the reference Python parser, which is the authority. `smatter validate` is advice for authors.
 
 ## Commands
 
-Commands that change a file write the result to stdout. With `-i` they edit the file in place (temp file in the same folder, then `mv`; the mode is kept).
+Commands that change a file write the result to stdout. With `-i` they edit the file in place (temp file in the same folder, then `mv`; the mode is kept). On a symlink, `-i` replaces the link with a plain file and leaves the target unchanged.
 
 | Command | Does |
 |---|---|
@@ -47,12 +49,12 @@ Every command that reads a block validates it first and exits 1 with the errors 
 
 Where the spec was silent, the simplest reading:
 
-- A trailing CR is ignored when parsing (CRLF files are valid). Lines this tool writes end in LF; lines it does not touch keep their bytes.
-- `#key:` (empty value) is valid. `#key:value` (no space) is an error. The value is everything after the first `: `, so `#title: a: b` has value `a: b`.
+- A CR is a byte like any other: a CRLF file is refused (the opening `#---\r` is not exact). Lines this tool writes end in LF; lines it does not touch keep their bytes.
+- `#key:` (empty value) and `#key:value` (no space) are errors. The value is everything after the first `: `, so `#title: a: b` has value `a: b`.
 - A blank line inside the block is an error (it is not `#`).
 - Closing `#---` must be exact: `#--- ` with trailing text is a bad line, and the block is then unclosed.
-- Any `#---` line outside the one valid block is an error: "second front matter block" if a block exists, "front matter after the first command" if the line comes after code.
-- NUL is an error on any line of the file. Non-ASCII, 512-byte and 64-line limits apply to lines inside the block only. The 64-line count excludes the two `#---` lines.
+- Any exact `#---` line outside the one valid block is an error (a `#---x` line after the closing line is not): "second front matter block" if a block exists, "front matter after the first command" if the line comes after code.
+- NUL, control and non-ASCII bytes, the 512-byte and the 64-line limits apply to lines inside the block only; the body may hold any byte. The 64-line count excludes the two `#---` lines.
 - `inject` and a first `add`/`set` skip leading lines that start with `#!` (shebang, sbang) or `#SBATCH`, `#$`, `#PBS`, `#BSUB`, then place the block. They stop at the first other line, blank or not.
 - `split` sends both `#---` lines to stderr as `---`, and block lines with the leading `#` removed (a comment keeps its leading space). Neither delimiter appears on stdout. A file with no block goes to stdout unchanged.
 - `rm` of the last key leaves an empty block (`#---` twice).

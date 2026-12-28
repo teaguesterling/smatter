@@ -1,0 +1,4 @@
+err-close-with-cr.sh:5: control byte
+err-close-with-cr.sh:6: bad line in block (want '#key: value', '# text' or '#')
+err-close-with-cr.sh:2: unclosed block (no closing '#---')
+exit: 1

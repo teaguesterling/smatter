@@ -1,0 +1,2 @@
+err-empty-value.sh:3: bad line in block (want '#key: value', '# text' or '#')
+exit: 1

@@ -1,6 +1,6 @@
 #!/bin/sh
 #---
 #title:
-#args: none
+#hosts: node01
 #---
-true
+echo hi

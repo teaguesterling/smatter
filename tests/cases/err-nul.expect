@@ -1,2 +1,2 @@
-err-nul.sh:3: NUL byte
+err-nul.sh:3: control byte
 exit: 1
