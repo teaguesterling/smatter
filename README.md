@@ -9,12 +9,13 @@ Install: copy `smatter` onto your `PATH`. Tests need [bats](https://github.com/b
 
 ```sh
 #!/bin/sh
-#SBATCH -c 4
 #---
 #title: read the counters
 # A comment: "#", a space, any text.
 #hosts: node01
 #---
+#SBATCH -c 4
+
 echo script goes here
 ```
 
